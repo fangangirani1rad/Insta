@@ -1,0 +1,63 @@
+name: Split video into 15-minute clips
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_url:
+        description: "Public HTTPS direct download URL for the source video"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  split:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Download and split
+        env:
+          VIDEO_URL: ${{ inputs.video_url }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --max-redirs 5 \
+            --proto '=https' --proto-redir '=https' --max-time 300 \
+            --max-filesize 1073741824 --output source.video -- "$VIDEO_URL"
+          ffprobe -v error -select_streams v:0 -show_entries stream=codec_type \
+            -of csv=p=0 source.video | grep -qx video
+          mkdir clips
+          ffmpeg -hide_banner -loglevel error -nostdin -i source.video \
+            -map 0:v:0 -map '0:a:0?' -c:v libx264 -preset fast -pix_fmt yuv420p \
+            -vf "fps=30,scale=w='min(1080,iw)':h=-2" \
+            -b:v 1800k -maxrate 2000k -bufsize 2000k \
+            -c:a aac -ar 48000 -b:a 128k \
+            -force_key_frames 'expr:gte(t,n_forced*899.8)' \
+            -f segment -segment_time 899.8 -reset_timestamps 1 \
+            -segment_start_number 1 -segment_format_options movflags=+faststart clips/part-%03d.mp4
+          python - <<'PY'
+          from pathlib import Path
+          import subprocess
+
+          clips = sorted(Path("clips").glob("*.mp4"))
+          if not clips:
+              raise SystemExit("No clips were produced")
+          for clip in clips:
+              duration = float(subprocess.check_output([
+                  "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                  "-of", "csv=p=0", str(clip),
+              ]))
+              if duration > 900 or clip.stat().st_size > 300_000_000:
+                  raise SystemExit(f"{clip.name} exceeds the Reel limits")
+              print(f"{clip.name}: {duration:.2f}s")
+          PY
+      - name: Save MP4 parts
+        uses: actions/upload-artifact@v4
+        with:
+          name: video-clips
+          path: clips/*.mp4
+          if-no-files-found: error
+          retention-days: 1
