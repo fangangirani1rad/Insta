@@ -35,8 +35,8 @@ jobs:
             -vf "fps=30,scale=w='min(1080,iw)':h=-2" \
             -b:v 1800k -maxrate 2000k -bufsize 2000k \
             -c:a aac -ar 48000 -b:a 128k \
-            -force_key_frames 'expr:gte(t,n_forced*899.8)' \
-            -f segment -segment_time 899.8 -reset_timestamps 1 \
+            -force_key_frames 'expr:gte(t,n_forced*900)' \
+            -f segment -segment_time 900 -reset_timestamps 1 \
             -segment_start_number 1 -segment_format_options movflags=+faststart clips/part-%03d.mp4
           python - <<'PY'
           from pathlib import Path
@@ -50,6 +50,17 @@ jobs:
                   "ffprobe", "-v", "error", "-show_entries", "format=duration",
                   "-of", "csv=p=0", str(clip),
               ]))
+              if 900 < duration < 900.2:
+                  trimmed = clip.with_suffix(".tmp.mp4")
+                  subprocess.run([
+                      "ffmpeg", "-v", "error", "-i", str(clip), "-t", "899.93",
+                      "-c", "copy", "-movflags", "+faststart", str(trimmed),
+                  ], check=True)
+                  trimmed.replace(clip)
+                  duration = float(subprocess.check_output([
+                      "ffprobe", "-v", "error", "-show_entries", "format=duration",
+                      "-of", "csv=p=0", str(clip),
+                  ]))
               if duration > 900 or clip.stat().st_size > 300_000_000:
                   raise SystemExit(f"{clip.name} exceeds the Reel limits")
               print(f"{clip.name}: {duration:.2f}s")
