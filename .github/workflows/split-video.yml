@@ -53,7 +53,7 @@ jobs:
               if 900 < duration < 900.2:
                   trimmed = clip.with_suffix(".tmp.mp4")
                   subprocess.run([
-                      "ffmpeg", "-v", "error", "-i", str(clip), "-t", "899.93",
+                      "ffmpeg", "-v", "error", "-i", str(clip), "-t", "899.7",
                       "-c", "copy", "-movflags", "+faststart", str(trimmed),
                   ], check=True)
                   trimmed.replace(clip)
