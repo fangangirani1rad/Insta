@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 import requests
 
 CLIP_SECONDS = 15 * 60
+TELEGRAM_DOWNLOAD_LIMIT = 20 * 1024 * 1024
 TELEGRAM_VIDEO_LIMIT = 50_000_000
 
 def video_url(text):
@@ -57,6 +58,16 @@ def api(method, **kwargs):
     result.raise_for_status()
     return result.json()["result"]
 
+def download_telegram_video(file_id, target):
+    file_path = api("getFile", data={"file_id": file_id})["file_path"]
+    url = "https://api.telegram.org/file/bot" + os.environ["BOT_TOKEN"] + "/" + file_path
+    with requests.get(url, stream=True, timeout=(15, 120)) as response:
+        response.raise_for_status()
+        with target.open("wb") as output:
+            for chunk in response.iter_content(chunk_size=65536):
+                output.write(chunk)
+
+
 def handle(message):
     chat = message["chat"]
     if chat["type"] != "private":
@@ -65,28 +76,42 @@ def handle(message):
     def reply(text):
         api("sendMessage", data={"chat_id": chat_id, "text": text})
     if message.get("text") == "/start":
-        reply("شناسه چت شما: " + chat_id + "\nبرای شروع، لینک یک ویدیوی یوتیوب را بفرستید.")
+        reply("شناسه چت شما: " + chat_id + "\nبرای شروع، فایل ویدیو یا لینک یوتیوب را بفرستید.")
         return
     if chat_id not in os.getenv("ALLOWED_CHAT_IDS", "").split(","):
         return
     try:
-        url = video_url(message.get("text", ""))
-        if not url:
-            reply("لینک یک ویدیوی یوتیوب را بفرستید.")
+        document = message.get("document") or {}
+        video = message.get("video")
+        if document.get("mime_type", "").startswith("video/"):
+            video = document
+        url = None if video else video_url(message.get("text", ""))
+        if not video and not url:
+            reply("فایل ویدیو یا لینک یوتیوب را بفرستید.")
             return
-        reply("دانلود ویدیو شروع شد.")
+        if video and video.get("file_size", 0) > TELEGRAM_DOWNLOAD_LIMIT:
+            reply("تلگرام به ربات اجازه دریافت فایل‌های بزرگ‌تر از ۲۰ مگابایت را نمی‌دهد. لطفاً نسخه کم‌حجم‌تر را بفرستید.")
+            return
+        reply("دریافت ویدیو شروع شد." if video else "دانلود ویدیو شروع شد.")
         with tempfile.TemporaryDirectory() as tmp:
             folder = Path(tmp)
-            subprocess.run(["yt-dlp", "--ignore-config", "--no-playlist", "--match-filter",
-                            "!is_live", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
-                            "-o", str(folder / "source.%(ext)s"), "--", url], check=True)
-            source = next(folder.glob("source.*"))
+            if video:
+                source = folder / "uploaded-video"
+                download_telegram_video(video["file_id"], source)
+            else:
+                subprocess.run(["yt-dlp", "--ignore-config", "--no-playlist", "--match-filter",
+                                "!is_live", "-f", "bv*[height<=720]+ba/b[height<=720]/b",
+                                "-o", str(folder / "source.%(ext)s"), "--", url], check=True)
+                source = next(folder.glob("source.*"))
             for file, number, total in clips(source, folder):
                 with file.open("rb") as stream:
                     api("sendVideo", data={"chat_id": chat_id, "caption": f"قسمت {number} از {total}",
                                           "supports_streaming": "true"}, files={"video": (file.name, stream, "video/mp4")})
     except Exception:
-        reply("پردازش کامل نشد. لینک و دسترسی ویدیو را بررسی کنید و دوباره بفرستید.")
+        if video:
+            reply("پردازش فایل کامل نشد. یک فایل ویدیویی سالم با حجم حداکثر ۲۰ مگابایت بفرستید.")
+        else:
+            reply("پردازش کامل نشد. لینک و دسترسی ویدیو را بررسی کنید و دوباره بفرستید.")
 
 def main():
     offset = 0
